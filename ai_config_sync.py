@@ -62,7 +62,9 @@ class AIConfigSyncApp:
         self.codex_home = self.user_profile / ".codex"
         self.cc_switch_home = self.user_profile / ".cc-switch"
         self.backup_dir = self.user_profile / "AIConfigSync" / "backups"
-        self.repo_url = StringVar(value=DEFAULT_REPO_URL)
+        settings = self.load_app_settings()
+        self.repo_history = self.repo_history_from_settings(settings)
+        self.repo_url = StringVar(value=str(settings.get("last_repo_url") or DEFAULT_REPO_URL))
         self.commit_message = StringVar(value="update agent config")
         self.include_sessions_var = BooleanVar(value=False)
         self.install_status_var = StringVar(value="")
@@ -85,8 +87,13 @@ class AIConfigSyncApp:
         header.pack(fill=X)
 
         ttk.Label(header, text="Gitee 仓库").pack(side=LEFT)
-        repo_entry = ttk.Entry(header, textvariable=self.repo_url)
+        repo_entry = ttk.Combobox(header, textvariable=self.repo_url, values=self.repo_history)
+        self.repo_entry = repo_entry
         repo_entry.pack(side=LEFT, fill=X, expand=True, padx=(8, 8))
+        repo_entry.bind("<<ComboboxSelected>>", lambda _event: self.save_current_repo_url())
+        repo_entry.bind("<Return>", lambda _event: self.save_current_repo_url())
+        ttk.Button(header, text="保存仓库", command=self.save_current_repo_url).pack(side=LEFT, padx=(0, 8))
+        ttk.Button(header, text="删除记录", command=self.delete_current_repo_url).pack(side=LEFT, padx=(0, 8))
         ttk.Button(header, text="刷新状态", command=self.refresh_status).pack(side=LEFT)
 
         hint = ttk.Label(
@@ -119,6 +126,94 @@ class AIConfigSyncApp:
         self.build_actions_tab()
         self.build_backup_tab()
         self.build_log_panel(log_frame)
+
+    def app_settings_path(self) -> Path:
+        return self.user_profile / "AIConfigSync" / "settings.json"
+
+    def load_app_settings(self) -> dict[str, object]:
+        path = self.app_settings_path()
+        if not path.exists():
+            return {"last_repo_url": DEFAULT_REPO_URL, "repo_history": []}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {"last_repo_url": DEFAULT_REPO_URL, "repo_history": []}
+        if not isinstance(data, dict):
+            return {"last_repo_url": DEFAULT_REPO_URL, "repo_history": []}
+        return {
+            "last_repo_url": str(data.get("last_repo_url") or DEFAULT_REPO_URL).strip(),
+            "repo_history": self.normalize_repo_history(data.get("repo_history", [])),
+        }
+
+    def save_app_settings(self, settings: dict[str, object]) -> None:
+        path = self.app_settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "last_repo_url": str(settings.get("last_repo_url") or "").strip(),
+            "repo_history": self.normalize_repo_history(settings.get("repo_history", [])),
+        }
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def normalize_repo_history(self, value: object) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        history = []
+        for item in value:
+            repo = str(item).strip()
+            if repo and repo not in history:
+                history.append(repo)
+        return history[:10]
+
+    def repo_history_from_settings(self, settings: dict[str, object]) -> list[str]:
+        history = self.normalize_repo_history(settings.get("repo_history", []))
+        last_repo = str(settings.get("last_repo_url") or "").strip()
+        if last_repo:
+            history = [last_repo, *[repo for repo in history if repo != last_repo]]
+        return history[:10]
+
+    def remember_repo_url(self, repo: str) -> None:
+        normalized = repo.strip()
+        if not normalized:
+            return
+        history = [normalized, *[item for item in getattr(self, "repo_history", []) if item != normalized]][:10]
+        self.repo_history = history
+        self.save_app_settings({"last_repo_url": normalized, "repo_history": history})
+        self.refresh_repo_history_values()
+
+    def remove_repo_url(self, repo: str) -> None:
+        normalized = repo.strip()
+        current_history = getattr(self, "repo_history", None)
+        if current_history is None:
+            current_history = self.repo_history_from_settings(self.load_app_settings())
+        history = [item for item in current_history if item != normalized]
+        self.repo_history = history
+        self.save_app_settings({"last_repo_url": history[0] if history else "", "repo_history": history})
+        self.refresh_repo_history_values()
+
+    def refresh_repo_history_values(self) -> None:
+        if hasattr(self, "repo_entry"):
+            values = list(self.repo_history)
+            self.post_to_ui(lambda values=values: self.repo_entry.configure(values=values))
+
+    def save_current_repo_url(self) -> None:
+        repo = self.repo_url.get().strip()
+        if not repo:
+            messagebox.showwarning(APP_TITLE, "请先填写仓库 clone 地址。")
+            return
+        self.repo_url.set(repo)
+        self.remember_repo_url(repo)
+        self.task_status_var.set("已保存仓库地址")
+        self.refresh_status()
+
+    def delete_current_repo_url(self) -> None:
+        repo = self.repo_url.get().strip()
+        if not repo:
+            return
+        self.remove_repo_url(repo)
+        next_repo = self.repo_history[0] if self.repo_history else ""
+        self.repo_url.set(next_repo)
+        self.task_status_var.set("已删除仓库地址记录")
+        self.refresh_status()
 
     def build_dashboard_tab(self) -> None:
         columns = ("item", "value")
@@ -1183,6 +1278,7 @@ class AIConfigSyncApp:
         if not repo:
             messagebox.showwarning(APP_TITLE, "请先填写 Gitee 仓库地址。")
             return
+        self.remember_repo_url(repo)
 
         def worker() -> None:
             self.require_command("git")
@@ -1276,6 +1372,7 @@ class AIConfigSyncApp:
         if not repo:
             messagebox.showwarning(APP_TITLE, "请先填写 Gitee 仓库地址。")
             return
+        self.remember_repo_url(repo)
 
         def worker() -> None:
             self.require_command("git")
@@ -1340,6 +1437,7 @@ class AIConfigSyncApp:
         def worker() -> None:
             self.require_command("chezmoi")
             repo = self.repo_url.get().strip()
+            self.remember_repo_url(repo)
             self.run_command(["chezmoi", "git", "--", "branch", "-M", "main"], allow_failure=True)
             self.ensure_chezmoi_remote(repo)
             self.run_command(["chezmoi", "git", "--", "add", "."], timeout=180)
@@ -1381,6 +1479,7 @@ class AIConfigSyncApp:
 
         def worker() -> None:
             self.require_command("chezmoi")
+            self.remember_repo_url(self.repo_url.get().strip())
             self.run_command(["chezmoi", "re-add"], timeout=240)
             self.run_command(["chezmoi", "git", "--", "add", "."], timeout=180)
             status = self.run_command(["chezmoi", "git", "--", "status", "--short"], allow_failure=True)

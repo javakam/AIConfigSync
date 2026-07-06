@@ -168,6 +168,57 @@ class AIConfigSyncTests(unittest.TestCase):
         self.assertIn("测试仓库访问", guide)
         self.assertIn("初始化/绑定 Gitee 仓库", guide)
 
+    def test_repo_settings_load_last_repo_and_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            app = make_app(root)
+            settings = root / "AIConfigSync" / "settings.json"
+            settings.parent.mkdir(parents=True)
+            settings.write_text(
+                '{"last_repo_url":"https://gitee.com/example/ai-agent-config.git","repo_history":["git@gitee.com:example/ai-agent-config.git"]}',
+                encoding="utf-8",
+            )
+
+            loaded = app.load_app_settings()
+
+            self.assertEqual(loaded["last_repo_url"], "https://gitee.com/example/ai-agent-config.git")
+            self.assertEqual(loaded["repo_history"], ["git@gitee.com:example/ai-agent-config.git"])
+
+    def test_remember_repo_url_saves_last_repo_and_deduplicated_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            app = make_app(root)
+            repo = "https://gitee.com/example/ai-agent-config.git"
+
+            app.remember_repo_url(repo)
+            app.remember_repo_url("git@gitee.com:example/ai-agent-config.git")
+            app.remember_repo_url(repo)
+
+            loaded = app.load_app_settings()
+
+            self.assertEqual(loaded["last_repo_url"], repo)
+            self.assertEqual(
+                loaded["repo_history"],
+                [
+                    repo,
+                    "git@gitee.com:example/ai-agent-config.git",
+                ],
+            )
+
+    def test_remove_repo_url_deletes_current_repo_and_promotes_next_history_item(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            app = make_app(root)
+            first = "https://gitee.com/example/ai-agent-config.git"
+            second = "git@gitee.com:example/ai-agent-config.git"
+            app.save_app_settings({"last_repo_url": first, "repo_history": [first, second]})
+
+            app.remove_repo_url(first)
+            loaded = app.load_app_settings()
+
+            self.assertEqual(loaded["last_repo_url"], second)
+            self.assertEqual(loaded["repo_history"], [second])
+
     def test_deploy_action_states_disable_conflicting_steps_until_ready(self) -> None:
         app = make_app(Path("C:/Users/example"))
 
