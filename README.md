@@ -9,7 +9,7 @@ AIConfigSync 是一个面向 Windows 的 AI 配置同步管家，用于备份、
 - 管理 Codex / ccswitch 的安全配置、skills、rules、memories 和 MCP 片段。
 - 一键检测 Git、chezmoi、SSH、仓库地址、源仓库状态和同步状态。
 - 自动修复常见初始化问题，例如 chezmoi 源目录存在但不是 Git 仓库。
-- 支持 Gitee / Git 私有仓库，通过 HTTPS 或 SSH 同步配置。
+- 支持 Gitee / Git 私有仓库，通过 HTTPS 或 SSH 同步配置；同一仓库的 HTTPS / SSH clone 地址会按同一仓库识别。
 - 支持生成 SSH 公钥、复制公钥、打开 Gitee SSH 设置页和测试 SSH 连接。
 - 支持本地 zip 备份和恢复。
 - 可选备份 Codex 会话历史。
@@ -43,12 +43,12 @@ AIConfigSync 是一个面向 Windows 的 AI 配置同步管家，用于备份、
 首次在新电脑使用建议流程：
 
 1. 打开 `AIConfigSync.exe`。
-2. 填写你的配置仓库 clone 地址，支持 HTTPS 或 SSH。
-3. 点击“保存仓库”。程序会把地址记录到 `%USERPROFILE%\AIConfigSync\settings.json`，下次启动会自动带出；不需要的记录可以点“删除记录”。
+2. 填写你的配置仓库 clone 地址，支持 `https://gitee.com/<owner>/<repo>.git` 或 `git@gitee.com:<owner>/<repo>.git`。
+3. 点击“保存仓库”。程序会把地址记录到 `%USERPROFILE%\AIConfigSync\settings.json`，下次启动会自动带出；同一仓库的 HTTPS / SSH 地址会合并为一条记录，不需要的记录可以点“删除记录”。
 4. 点击“自检修复工具”。
 5. HTTPS 仓库：点击“测试仓库”，按 Git 凭据提示登录。
 6. SSH 仓库：点击“生成公钥”，复制到 Gitee/GitHub SSH Keys，再点击“测试 SSH”。
-7. 点击“初始化/绑定”。
+7. 点击“初始化/绑定”。如果状态已显示绑定到同一仓库，这个按钮会禁用，直接进入下一步。
 8. 点击“拉取并应用”。
 9. 后续日常使用“采集并推送”和“拉取并应用”。
 

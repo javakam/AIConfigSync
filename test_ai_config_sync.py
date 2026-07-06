@@ -197,20 +197,14 @@ class AIConfigSyncTests(unittest.TestCase):
             loaded = app.load_app_settings()
 
             self.assertEqual(loaded["last_repo_url"], repo)
-            self.assertEqual(
-                loaded["repo_history"],
-                [
-                    repo,
-                    "git@gitee.com:example/ai-agent-config.git",
-                ],
-            )
+            self.assertEqual(loaded["repo_history"], [repo])
 
     def test_remove_repo_url_deletes_current_repo_and_promotes_next_history_item(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             app = make_app(root)
             first = "https://gitee.com/example/ai-agent-config.git"
-            second = "git@gitee.com:example/ai-agent-config.git"
+            second = "git@gitee.com:example/other-config.git"
             app.save_app_settings({"last_repo_url": first, "repo_history": [first, second]})
 
             app.remove_repo_url(first)
@@ -218,6 +212,94 @@ class AIConfigSyncTests(unittest.TestCase):
 
             self.assertEqual(loaded["last_repo_url"], second)
             self.assertEqual(loaded["repo_history"], [second])
+
+    def test_canonical_repo_key_treats_gitee_https_and_ssh_as_same_repo(self) -> None:
+        app = make_app(Path("C:/Users/example"))
+
+        self.assertEqual(
+            app.canonical_repo_key("https://gitee.com/example/ai-agent-config.git"),
+            "gitee.com/example/ai-agent-config",
+        )
+        self.assertEqual(
+            app.canonical_repo_key("git@gitee.com:example/ai-agent-config.git"),
+            "gitee.com/example/ai-agent-config",
+        )
+        self.assertEqual(
+            app.canonical_repo_key("ssh://git@gitee.com/example/ai-agent-config.git"),
+            "gitee.com/example/ai-agent-config",
+        )
+
+    def test_remote_matches_treats_gitee_https_and_ssh_as_same_repo(self) -> None:
+        app = make_app(Path("C:/Users/example"))
+
+        https_remote = (
+            "origin\thttps://gitee.com/example/ai-agent-config.git (fetch)\n"
+            "origin\thttps://gitee.com/example/ai-agent-config.git (push)"
+        )
+        ssh_remote = (
+            "origin\tgit@gitee.com:example/ai-agent-config.git (fetch)\n"
+            "origin\tgit@gitee.com:example/ai-agent-config.git (push)"
+        )
+
+        self.assertTrue(app.remote_matches_repo(https_remote, "git@gitee.com:example/ai-agent-config.git"))
+        self.assertTrue(app.remote_matches_repo(ssh_remote, "https://gitee.com/example/ai-agent-config.git"))
+
+    def test_build_deploy_context_treats_equivalent_remote_urls_as_matched(self) -> None:
+        app = make_app(Path("C:/Users/example"))
+        app.command_running = False
+
+        context = app.build_deploy_context(
+            {"git": "available", "chezmoi": "available"},
+            "git@gitee.com:example/ai-agent-config.git",
+            "C:/Users/example/.local/share/chezmoi",
+            "origin\thttps://gitee.com/example/ai-agent-config.git (fetch)\n"
+            "origin\thttps://gitee.com/example/ai-agent-config.git (push)",
+            "C:/Windows/System32/OpenSSH/ssh.exe",
+            "git_repo",
+        )
+
+        self.assertTrue(context["remote_matches"])
+
+    def test_init_button_disabled_when_remote_already_matches_canonical_repo(self) -> None:
+        app = make_app(Path("C:/Users/example"))
+
+        states = app.build_deploy_action_states(
+            {
+                "git": "available",
+                "chezmoi": "available",
+                "repo": "git@gitee.com:example/ai-agent-config.git",
+                "source_path": "C:/Users/example/.local/share/chezmoi",
+                "source_git_state": "git_repo",
+                "mcp_common_exists": True,
+                "safe_configs_found": True,
+                "remote_matches": True,
+                "command_running": False,
+            }
+        )
+
+        self.assertFalse(states["init_chezmoi"])
+        self.assertTrue(states["update_config"])
+
+    def test_remote_fix_commands_skip_equivalent_protocol_forms(self) -> None:
+        app = make_app(Path("C:/Users/example"))
+
+        self.assertEqual(
+            app.remote_fix_commands(
+                "origin\thttps://gitee.com/example/ai-agent-config.git (fetch)\n"
+                "origin\thttps://gitee.com/example/ai-agent-config.git (push)",
+                "git@gitee.com:example/ai-agent-config.git",
+            ),
+            [],
+        )
+        self.assertEqual(
+            app.source_remote_fix_commands(
+                "C:/Users/example/.local/share/chezmoi",
+                "origin\tgit@gitee.com:example/ai-agent-config.git (fetch)\n"
+                "origin\tgit@gitee.com:example/ai-agent-config.git (push)",
+                "https://gitee.com/example/ai-agent-config.git",
+            ),
+            [],
+        )
 
     def test_deploy_action_states_disable_conflicting_steps_until_ready(self) -> None:
         app = make_app(Path("C:/Users/example"))

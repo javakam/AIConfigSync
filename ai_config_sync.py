@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from tkinter import BOTH, END, LEFT, RIGHT, VERTICAL, X, BooleanVar, StringVar, Tk, filedialog, messagebox
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
+from urllib.parse import urlparse
 
 
 APP_TITLE = "AIConfigSync"
@@ -158,24 +159,32 @@ class AIConfigSyncApp:
         if not isinstance(value, list):
             return []
         history = []
+        seen_keys = set()
         for item in value:
             repo = str(item).strip()
-            if repo and repo not in history:
-                history.append(repo)
+            if not repo:
+                continue
+            key = self.repo_identity_key(repo)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            history.append(repo)
         return history[:10]
 
     def repo_history_from_settings(self, settings: dict[str, object]) -> list[str]:
         history = self.normalize_repo_history(settings.get("repo_history", []))
         last_repo = str(settings.get("last_repo_url") or "").strip()
         if last_repo:
-            history = [last_repo, *[repo for repo in history if repo != last_repo]]
+            last_key = self.repo_identity_key(last_repo)
+            history = [last_repo, *[repo for repo in history if self.repo_identity_key(repo) != last_key]]
         return history[:10]
 
     def remember_repo_url(self, repo: str) -> None:
         normalized = repo.strip()
         if not normalized:
             return
-        history = [normalized, *[item for item in getattr(self, "repo_history", []) if item != normalized]][:10]
+        normalized_key = self.repo_identity_key(normalized)
+        history = [normalized, *[item for item in getattr(self, "repo_history", []) if self.repo_identity_key(item) != normalized_key]][:10]
         self.repo_history = history
         self.save_app_settings({"last_repo_url": normalized, "repo_history": history})
         self.refresh_repo_history_values()
@@ -185,7 +194,8 @@ class AIConfigSyncApp:
         current_history = getattr(self, "repo_history", None)
         if current_history is None:
             current_history = self.repo_history_from_settings(self.load_app_settings())
-        history = [item for item in current_history if item != normalized]
+        normalized_key = self.repo_identity_key(normalized)
+        history = [item for item in current_history if self.repo_identity_key(item) != normalized_key]
         self.repo_history = history
         self.save_app_settings({"last_repo_url": history[0] if history else "", "repo_history": history})
         self.refresh_repo_history_values()
@@ -527,7 +537,7 @@ class AIConfigSyncApp:
             "source_path": source_path,
             "source_git_state": source_state,
             "remote_text": remote_text,
-            "remote_matches": source_state == "git_repo" and bool(repo and repo in remote_text),
+            "remote_matches": source_state == "git_repo" and self.remote_matches_repo(remote_text, repo),
             "mcp_common_exists": (self.codex_home / "mcp-common.toml").exists(),
             "safe_configs_found": any(path.exists() for path in self.get_default_config_candidates()),
             "command_running": self.command_running,
@@ -566,6 +576,7 @@ class AIConfigSyncApp:
         safe_configs_found = bool(context.get("safe_configs_found"))
         mcp_common_exists = bool(context.get("mcp_common_exists"))
         ssh_ready = context.get("ssh") == "available"
+        remote_matches = bool(context.get("remote_matches"))
 
         return {
             "install_missing": context.get("git") != "available" or context.get("chezmoi") != "available",
@@ -578,7 +589,7 @@ class AIConfigSyncApp:
             "copy_ssh_key": True,
             "open_ssh_key": True,
             "open_gitee_ssh_settings": True,
-            "init_chezmoi": tools_ready and repo_ready,
+            "init_chezmoi": tools_ready and repo_ready and not (source_ready and remote_matches),
             "create_mcp": tools_ready and source_ready and not mcp_common_exists,
             "add_default_configs": tools_ready and source_ready and safe_configs_found,
             "commit_initial": tools_ready and source_ready and safe_configs_found,
@@ -628,7 +639,7 @@ class AIConfigSyncApp:
 
         if source_ready and remote_matches:
             init_status = "完成"
-            init_detail = "chezmoi 源仓库已初始化且 remote 匹配"
+            init_detail = "chezmoi 源仓库已绑定同一仓库；HTTPS/SSH 只是访问方式不同"
         elif source_state == "dir_not_git" and tools_ready and repo:
             init_status = "需处理"
             init_detail = "chezmoi 源目录存在但不是 Git 仓库，点击“初始化/绑定 Gitee 仓库”会自动修复并绑定 origin"
@@ -984,6 +995,65 @@ class AIConfigSyncApp:
             return "未填写"
         return "未知，建议使用 Gitee 的 HTTPS 或 SSH clone 地址"
 
+    def repo_identity_key(self, repo: str) -> str:
+        return self.canonical_repo_key(repo) or repo.strip().lower()
+
+    def canonical_repo_key(self, repo: str) -> str:
+        value = repo.strip().strip("\"'")
+        if not value:
+            return ""
+
+        parts = value.split()
+        if len(parts) >= 2 and parts[0].lower() == "origin":
+            value = parts[1]
+        elif len(parts) >= 1:
+            value = parts[0]
+        value = re.sub(r"\s+\((fetch|push)\)\s*$", "", value, flags=re.IGNORECASE).strip()
+
+        match = re.match(r"^[^@/\s]+@(?P<host>[^:\s]+):(?P<path>.+)$", value)
+        if match:
+            host = match.group("host")
+            path = match.group("path")
+            return self.format_canonical_repo_key(host, path)
+
+        parsed = urlparse(value)
+        if parsed.scheme in {"http", "https", "ssh", "git"} and parsed.netloc:
+            host = parsed.hostname or parsed.netloc
+            return self.format_canonical_repo_key(host, parsed.path)
+
+        return ""
+
+    def format_canonical_repo_key(self, host: str, path: str) -> str:
+        normalized_host = host.strip().lower()
+        normalized_path = path.strip().replace("\\", "/").strip("/")
+        if normalized_path.lower().endswith(".git"):
+            normalized_path = normalized_path[:-4]
+        normalized_path = normalized_path.strip("/").lower()
+        if not normalized_host or not normalized_path:
+            return ""
+        return f"{normalized_host}/{normalized_path}"
+
+    def remote_urls_from_text(self, remote_text: str) -> list[str]:
+        urls = []
+        for line in remote_text.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[0].lower() == "origin":
+                urls.append(parts[1])
+        if urls:
+            return urls
+
+        for token in remote_text.split():
+            stripped = token.strip()
+            if "://" in stripped or "@" in stripped or stripped.lower().endswith(".git"):
+                urls.append(stripped)
+        return urls
+
+    def remote_matches_repo(self, remote_text: str, repo: str) -> bool:
+        repo_key = self.canonical_repo_key(repo)
+        if not repo_key:
+            return bool(repo and repo in remote_text)
+        return any(self.canonical_repo_key(remote_url) == repo_key for remote_url in self.remote_urls_from_text(remote_text))
+
     def build_deploy_guidance(
         self,
         git_path: str,
@@ -1013,10 +1083,13 @@ class AIConfigSyncApp:
         kind = self.repo_url_kind(repo)
         if source_path and source_state == "dir_not_git":
             return "检测到 chezmoi 源目录存在但不是 Git 仓库。点“初始化/绑定 Gitee 仓库”会自动执行 git init、切到 main 分支并绑定 origin。"
+        remote_matches = self.remote_matches_repo(remote_text, repo)
+        if source_path and remote_matches:
+            return f"{kind} 仓库已绑定到同一 Gitee 仓库。HTTPS/SSH 只是访问方式不同；日常使用“拉取并应用”和“采集并推送”。"
         if kind == "HTTPS":
             if not source_path:
                 return "当前是 HTTPS 私有仓库：先点“测试仓库访问”，按 Git/Gitee 凭据提示登录；通过后点“初始化/绑定 Gitee 仓库”。"
-            if repo not in remote_text:
+            if not remote_matches:
                 return "当前 chezmoi 已初始化，但 remote 和输入的 HTTPS 私有仓库不一致；点“初始化/绑定 Gitee 仓库”会修正 origin。"
             return "HTTPS 私有仓库已绑定。日常使用“拉取并应用”和“采集并推送”。"
         if kind == "SSH":
@@ -1024,7 +1097,7 @@ class AIConfigSyncApp:
                 return "当前是 SSH 仓库地址，但未检测到 ssh 命令；先安装 Git，或改用 HTTPS clone 地址。"
             if not source_path:
                 return "当前是 SSH 仓库地址：点“生成 SSH 公钥”，复制后添加到 Gitee SSH 设置，再点“测试 Gitee SSH”，最后初始化。"
-            if repo not in remote_text:
+            if not remote_matches:
                 return "当前 chezmoi 已初始化，但 remote 和输入的 SSH 仓库不一致；点“初始化/绑定 Gitee 仓库”会修正 origin。"
             return "SSH 仓库已绑定。日常使用“拉取并应用”和“采集并推送”。"
         return "仓库地址格式不明确。请复制 Gitee 仓库页面里的 HTTPS 或 SSH clone 地址。"
@@ -1696,7 +1769,7 @@ class AIConfigSyncApp:
         origin_lines = [line for line in remote_text.splitlines() if line.lower().startswith("origin")]
         if not origin_lines:
             return [["chezmoi", "git", "--", "remote", "add", "origin", repo]]
-        if repo in remote_text:
+        if self.remote_matches_repo(remote_text, repo):
             return []
         return [["chezmoi", "git", "--", "remote", "set-url", "origin", repo]]
 
@@ -1706,7 +1779,7 @@ class AIConfigSyncApp:
         origin_lines = [line for line in remote_text.splitlines() if line.lower().startswith("origin")]
         if not origin_lines:
             return [["git", "-C", source_path, "remote", "add", "origin", repo]]
-        if repo in remote_text:
+        if self.remote_matches_repo(remote_text, repo):
             return []
         return [["git", "-C", source_path, "remote", "set-url", "origin", repo]]
 
