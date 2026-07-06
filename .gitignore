@@ -1,0 +1,9 @@
+.agents/
+.codex/
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.log
+*.tmp
