@@ -676,6 +676,9 @@ class AIConfigSyncApp:
             return False
         return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
+    def is_empty_directory(self, path: Path) -> bool:
+        return path.is_dir() and not any(path.iterdir())
+
     def run_async(self, title: str, worker) -> None:
         if self.command_running:
             messagebox.showinfo(APP_TITLE, "已有任务正在运行，请等当前任务结束。")
@@ -1292,7 +1295,8 @@ class AIConfigSyncApp:
             if source_path and source_state in {"git_repo", "dir_not_git"}:
                 self.log(f"检测到 chezmoi 源仓库：{source_path}")
                 remote_text = self.get_git_remote_text(source_path) if source_state == "git_repo" else ""
-                for command in self.source_repair_commands(source_path, repo, source_state == "git_repo", remote_text):
+                source_is_empty = source_state == "dir_not_git" and self.is_empty_directory(Path(source_path))
+                for command in self.source_repair_commands(source_path, repo, source_state == "git_repo", remote_text, source_is_empty):
                     self.run_command(command, timeout=180)
                 return
 
@@ -1607,11 +1611,20 @@ class AIConfigSyncApp:
             return []
         return [["git", "-C", source_path, "remote", "set-url", "origin", repo]]
 
-    def source_repair_commands(self, source_path: str, repo: str, source_is_git_repo: bool, remote_text: str) -> list[list[str]]:
+    def source_repair_commands(
+        self,
+        source_path: str,
+        repo: str,
+        source_is_git_repo: bool,
+        remote_text: str,
+        source_is_empty: bool = False,
+    ) -> list[list[str]]:
         if not source_path:
             return [["chezmoi", "init", repo]] if repo else []
         commands: list[list[str]] = []
         if not source_is_git_repo:
+            if source_is_empty:
+                return [["git", "clone", repo, source_path]]
             commands.extend(
                 [
                     ["git", "-C", source_path, "init"],

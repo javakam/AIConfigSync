@@ -336,7 +336,7 @@ class AIConfigSyncTests(unittest.TestCase):
         repo = "https://gitee.com/example/ai-agent-config.git"
         source_path = "C:/Users/example/.local/share/chezmoi"
 
-        commands = app.source_repair_commands(source_path, repo, source_is_git_repo=False, remote_text="")
+        commands = app.source_repair_commands(source_path, repo, source_is_git_repo=False, remote_text="", source_is_empty=False)
 
         self.assertEqual(
             commands,
@@ -346,6 +346,15 @@ class AIConfigSyncTests(unittest.TestCase):
                 ["git", "-C", source_path, "remote", "add", "origin", repo],
             ],
         )
+
+    def test_source_repair_commands_clone_remote_into_empty_existing_source_dir(self) -> None:
+        app = make_app(Path("C:/Users/example"))
+        repo = "https://gitee.com/example/ai-agent-config.git"
+        source_path = "C:/Users/example/.local/share/chezmoi"
+
+        commands = app.source_repair_commands(source_path, repo, source_is_git_repo=False, remote_text="", source_is_empty=True)
+
+        self.assertEqual(commands, [["git", "clone", repo, source_path]])
 
     def test_source_repair_commands_update_existing_git_remote(self) -> None:
         app = make_app(Path("C:/Users/example"))
